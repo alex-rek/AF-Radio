@@ -164,7 +164,7 @@ class RadioPlaybackService : MediaSessionService() {
             val store = StationStore(this)
             store.orderedFavorites()
         }
-        mediaSession = MediaSession.Builder(this, navigationPlayer).build()
+        mediaSession = MediaSession.Builder(this, RadioMetadataPlayer(navigationPlayer)).build()
         if (prefs.getBoolean("remember_last_station", true)) {
             // Restore the selection without starting sound before the user presses Play.
             stationStore.lastStation()?.let { exoPlayer.setMediaItem(item(it)) }
@@ -302,9 +302,10 @@ class RadioPlaybackService : MediaSessionService() {
             .setMediaId(station.id)
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(station.name)
-                    .setArtist("${station.country} · ${station.genre}")
-                    .setDisplayTitle(station.name)
+                    // Title/artist belong to the stream. Fixed values would override ICY/ID3.
+                    .setStation(station.name)
+                    .setDescription("${station.country} · ${station.genre}")
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                     .build()
             )
             .build()

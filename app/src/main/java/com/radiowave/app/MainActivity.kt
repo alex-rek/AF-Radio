@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -183,6 +184,7 @@ private fun RadioWaveApp(controller: MediaController?) {
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf("") }
     var currentId by remember { mutableStateOf(controller?.currentMediaItem?.mediaId ?: "") }
+    var streamMetadata by remember { mutableStateOf(controller?.mediaMetadata) }
     var isPlaying by remember { mutableStateOf(controller?.isPlaying == true) }
     var isBuffering by remember { mutableStateOf(controller?.playbackState == Player.STATE_BUFFERING) }
     var errorMessage by remember { mutableStateOf("") }
@@ -190,11 +192,18 @@ private fun RadioWaveApp(controller: MediaController?) {
     DisposableEffect(controller, appLanguage) {
         // A controller can connect to an already-playing background session.
         currentId = controller?.currentMediaItem?.mediaId.orEmpty()
+        streamMetadata = controller?.mediaMetadata
         isPlaying = controller?.isPlaying == true
         isBuffering = controller?.playbackState == Player.STATE_BUFFERING
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 currentId = mediaItem?.mediaId.orEmpty()
+                streamMetadata = null
+            }
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    streamMetadata = player.mediaMetadata
+                }
             }
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -237,6 +246,7 @@ private fun RadioWaveApp(controller: MediaController?) {
     }
 
     val current = stations.firstOrNull { it.id == currentId }
+    val trackText = streamMetadata?.let { radioTrackText(it.title, it.artist, it.station) }
     val filtered = remember(stations, favorites, activeSection, query) {
         stations.filter { station ->
             (activeSection != "my_stations" || station.isCustom || station.id.startsWith("rb:")) &&
@@ -361,7 +371,7 @@ private fun RadioWaveApp(controller: MediaController?) {
             },
             bottomBar = {
                 if (current != null) {
-                    NowPlayingBar(current, isPlaying, isBuffering, language = appLanguage, onPlayPause = {
+                    NowPlayingBar(current, isPlaying, isBuffering, trackText = trackText, language = appLanguage, onPlayPause = {
                         if (controller != null) {
                             if (controller.isPlaying) controller.pause() else controller.play()
                         }
@@ -420,6 +430,11 @@ private fun RadioWaveApp(controller: MediaController?) {
                                         Spacer(Modifier.height(if (compactPlayer) 8.dp else 22.dp))
                                     }
                                     Text(selectedStation.name, color = MaterialTheme.colorScheme.onSurface, fontSize = if (compactPlayer) 16.sp else 22.sp, fontWeight = FontWeight.Bold, maxLines = if (compactPlayer) 2 else 3, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    if (currentId == selectedStation.id && trackText != null) {
+                                        Text(trackText, modifier = Modifier.fillMaxWidth().basicMarquee(),
+                                            color = MaterialTheme.colorScheme.onSurface, fontSize = if (compactPlayer) 13.sp else 16.sp,
+                                            maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    }
                                     Spacer(Modifier.height(if (compactPlayer) 4.dp else 8.dp))
                                     Text("${selectedStation.country} · ${selectedStation.genre}", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     Spacer(Modifier.height(if (compactPlayer) 6.dp else 24.dp))
@@ -619,7 +634,7 @@ private fun StationRow(station: Station, isCurrent: Boolean, isFavorite: Boolean
 }
 
 @Composable
-private fun NowPlayingBar(station: Station, isPlaying: Boolean, isBuffering: Boolean, language: String, onPlayPause: () -> Unit, onStop: () -> Unit) {
+private fun NowPlayingBar(station: Station, isPlaying: Boolean, isBuffering: Boolean, trackText: String?, language: String, onPlayPause: () -> Unit, onStop: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), MaterialTheme.colorScheme.primary))), contentAlignment = Alignment.Center) {
@@ -629,6 +644,10 @@ private fun NowPlayingBar(station: Station, isPlaying: Boolean, isBuffering: Boo
             Column(Modifier.weight(1f)) {
                 Text(if (isBuffering) localText("Подключение…", language) else if (isPlaying) localText("СЕЙЧАС ИГРАЕТ", language) else localText("ВЫБРАННАЯ СТАНЦИЯ", language), color = MaterialTheme.colorScheme.primary, fontSize = 9.sp, letterSpacing = 1.3.sp, fontWeight = FontWeight.Bold)
                 Text(station.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+                if (trackText != null) {
+                    Text(trackText, modifier = Modifier.fillMaxWidth().basicMarquee(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+                }
             }
             IconButton(onClick = onStop) { Icon(Icons.Default.Stop, contentDescription = localText("Остановить", language), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             IconButton(onClick = onPlayPause, modifier = Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)) {
