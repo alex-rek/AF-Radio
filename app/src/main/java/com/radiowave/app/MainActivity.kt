@@ -187,6 +187,7 @@ private fun RadioWaveApp(controller: MediaController?) {
     var languageFilter by rememberSaveable { mutableStateOf("") }
     var genreFilter by rememberSaveable { mutableStateOf("") }
     var catalogStations by remember(catalogSession) { mutableStateOf<List<Station>>(emptyList()) }
+    var catalogNextCursor by remember(catalogSession) { mutableStateOf<String?>(null) }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf("") }
     var currentId by remember { mutableStateOf(controller?.currentMediaItem?.mediaId ?: "") }
@@ -227,16 +228,18 @@ private fun RadioWaveApp(controller: MediaController?) {
     // Radio Browser calls are debounced and run off the main thread.
     LaunchedEffect(catalogSession, catalogTab, catalogQuery, countryFilter, languageFilter, genreFilter) {
         if (catalogTab) {
-            delay(450)
             catalogLoading = true
             catalogError = ""
             catalogStations = emptyList()
+            catalogNextCursor = null
             try {
+                delay(450)
                 val result = catalogSession.search(CatalogQuery(catalogQuery, countryFilter, languageFilter, genreFilter)) {
                     catalogTrying = it
                 }
                 catalogSource = result.source
                 catalogStations = result.stations
+                catalogNextCursor = result.nextCursor
                 if (catalogStations.isEmpty()) catalogError = localText("Станции не найдены. Измените запрос или фильтры.", appLanguage)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -270,10 +273,18 @@ private fun RadioWaveApp(controller: MediaController?) {
         favoriteOrder = store.favoriteOrder()
     }
     val reorderState = rememberFavoriteReorderState()
+    LaunchedEffect(catalogTab, catalogQuery, catalogChoice, countryFilter, languageFilter, genreFilter, catalogRetry) {
+        if (catalogTab) reorderState.listState.scrollToItem(0)
+    }
+    var didAutoFocus by remember(currentId, activeSection, catalogQuery, catalogChoice, countryFilter, languageFilter, genreFilter) {
+        mutableStateOf(false)
+    }
     val visibleStationIds = remember(visibleStations) { visibleStations.map { it.id } }
     LaunchedEffect(currentId, visibleStationIds) {
+        if (didAutoFocus) return@LaunchedEffect
         val index = visibleStationIds.indexOf(currentId)
         if (index < 0 || reorderState.draggedId != null) return@LaunchedEffect
+        didAutoFocus = true
         withFrameNanos { }
         val layout = reorderState.listState.layoutInfo
         val currentItem = layout.visibleItemsInfo.firstOrNull { it.key == currentId }
@@ -336,7 +347,7 @@ private fun RadioWaveApp(controller: MediaController?) {
                     Spacer(Modifier.height(8.dp))
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val expanded = maxWidth >= 600.dp
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StationNavigationButton(tr("all_stations", appLanguage), Icons.AutoMirrored.Filled.QueueMusic,
                                 activeSection == "all_stations", expanded, Modifier.weight(1f)) {
                                 activeSection = "all_stations"
@@ -357,9 +368,6 @@ private fun RadioWaveApp(controller: MediaController?) {
                             options = listOf("auto", "rb", "rp", "top").map {
                                 it to if (it == "auto") catalogLabel("auto", appLanguage) else catalogSourceName(it)
                             }, onSelect = { catalogChoice = it; prefs.edit().putString("catalog_source", it).apply() })
-                        Text(catalogLabel(if (catalogLoading) "trying" else "using", appLanguage) + ": " +
-                            catalogSourceName(if (catalogLoading) catalogTrying else catalogSource),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         if (catalogChoice in setOf("auto", "rb") &&
                             (if (catalogLoading) catalogTrying else catalogSource) in setOf("", "rb")) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -370,8 +378,6 @@ private fun RadioWaveApp(controller: MediaController?) {
                             CatalogFilterDropdown("tags", tr("genre", appLanguage), genreFilter,
                                 appLanguage, Modifier.weight(1f)) { genreFilter = it }
                         }
-                        } else {
-                            Text(catalogLabel("filters", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         }
                         Text("${catalogStations.size} ${tr("stations_found", appLanguage)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     } else {
@@ -438,6 +444,15 @@ private fun RadioWaveApp(controller: MediaController?) {
                                     })
                                 }
                                 if (visibleStations.isEmpty() && !catalogLoading) item { Text(if (catalogTab) localText("Нет результатов. Попробуйте изменить название или фильтры.", appLanguage) else localText("Ничего не найдено. Добавьте станцию по URL через кнопку +.", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp)) }
+                                if (catalogTab && !catalogLoading) catalogNextCursor?.let { cursor ->
+                                    item(key = "catalog-more") {
+                                        CatalogLoadMore(cursor, appLanguage) {
+                                            val page = catalogSession.loadMore(CatalogQuery(catalogQuery, countryFilter, languageFilter, genreFilter), cursor)
+                                            catalogStations = (catalogStations + page.stations).distinctBy { it.id }
+                                            catalogNextCursor = page.nextCursor
+                                        }
+                                    }
+                                }
                             }
                             Column(Modifier.weight(0.85f).fillMaxHeight().clip(RoundedCornerShape(24.dp)).background(panel)
                                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
@@ -492,6 +507,15 @@ private fun RadioWaveApp(controller: MediaController?) {
                                 })
                             }
                             if (visibleStations.isEmpty() && !catalogLoading) item { Text(if (catalogTab) localText("Нет результатов. Попробуйте изменить название или фильтры.", appLanguage) else localText("Ничего не найдено. Добавьте станцию по URL через кнопку +.", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(20.dp)) }
+                            if (catalogTab && !catalogLoading) catalogNextCursor?.let { cursor ->
+                                item(key = "catalog-more") {
+                                    CatalogLoadMore(cursor, appLanguage) {
+                                        val page = catalogSession.loadMore(CatalogQuery(catalogQuery, countryFilter, languageFilter, genreFilter), cursor)
+                                        catalogStations = (catalogStations + page.stations).distinctBy { it.id }
+                                        catalogNextCursor = page.nextCursor
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -585,7 +609,7 @@ private fun StationNavigationButton(
     val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.fillMaxHeight(),
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
             else MaterialTheme.colorScheme.surface,
@@ -605,7 +629,12 @@ private fun StationNavigationButton(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
-                Text(label, fontSize = 11.sp, lineHeight = 13.sp,
+                val fontScale = LocalDensity.current.fontScale
+                val longestWord = label.split(' ').maxOf { it.length }.coerceAtLeast(1)
+                val labelWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp / 4f - 16f
+                val labelSize = minOf(11f, labelWidth / (longestWord * 0.65f * fontScale)).coerceAtLeast(6f)
+                Text(label, fontSize = labelSize.sp, lineHeight = 13.sp, minLines = 2, maxLines = 2,
+                    modifier = Modifier.fillMaxWidth(), overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     fontWeight = FontWeight.Medium)
             }

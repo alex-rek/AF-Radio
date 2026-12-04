@@ -14,6 +14,59 @@ class StationCatalogsTest {
     }
     private val station = Station("test", "Test station", "https://example.com/live.m3u8")
 
+    @Test fun websiteCursorsConsumeEveryEntryBeforeRequestingNextServerBatch() {
+        assertEquals("0:24", WebsiteCatalogProvider.nextCursor("top", "", 0, 0, 100))
+        assertEquals("0:96", WebsiteCatalogProvider.nextCursor("top", "", 0, 72, 100))
+        assertEquals("100:0", WebsiteCatalogProvider.nextCursor("top", "", 0, 96, 100))
+        assertNull(WebsiteCatalogProvider.nextCursor("top", "search", 0, 96, 100))
+        assertNull(WebsiteCatalogProvider.nextCursor("rp", "", 0, 72, 96))
+        assertEquals(100 to 24, WebsiteCatalogProvider.parseCursor("100:24"))
+    }
+
+    @Test fun pageFailureKeepsSourceAndCursorRetryable() = runBlocking {
+        var fail = true
+        val attempted = mutableListOf<String?>()
+        val source = object : StationCatalogProvider {
+            override val source = "rp"
+            override suspend fun search(query: CatalogQuery) = listOf(station)
+            override suspend fun page(query: CatalogQuery, cursor: String?): CatalogPage {
+                attempted += cursor
+                if (cursor != null && fail) throw IOException()
+                return CatalogPage(listOf(station.copy(id = cursor ?: "first")), if (cursor == null) "0:24" else null)
+            }
+        }
+        val session = CatalogSession("auto", listOf(source, provider("top") { error("Must not mix sources") }))
+        val first = session.search(CatalogQuery(""))
+        assertEquals("0:24", first.nextCursor)
+        try { session.loadMore(CatalogQuery(""), first.nextCursor!!); fail("Expected page error") } catch (_: IOException) { }
+        fail = false
+        val next = session.loadMore(CatalogQuery(""), first.nextCursor!!)
+        assertEquals("rp", next.source)
+        assertNull(next.nextCursor)
+        assertEquals(listOf(null, "0:24", "0:24"), attempted)
+    }
+
+    @Test fun liveWebsitePaginationPassesFirstPageAndFirstHundred() = runBlocking {
+        assumeTrue(System.getenv("AF_CATALOG_LIVE_TEST") == "1")
+        val query = CatalogQuery("")
+        val rp = WebsiteCatalogProvider("rp")
+        val rpFirst = rp.page(query, null)
+        val rpNext = rp.page(query, rpFirst.nextCursor!!)
+        assertTrue(rpNext.stations.isNotEmpty())
+        assertTrue(rpFirst.stations.map { it.id }.intersect(rpNext.stations.map { it.id }.toSet()).isEmpty())
+        val top = WebsiteCatalogProvider("top")
+        val first = top.page(query, null)
+        val next = top.page(query, first.nextCursor!!)
+        assertTrue(next.stations.isNotEmpty())
+        assertTrue(first.stations.map { it.id }.intersect(next.stations.map { it.id }.toSet()).isEmpty())
+        val firstBatchTail = top.page(query, "0:96")
+        val later = top.page(query, "100:96")
+        assertTrue(later.stations.isNotEmpty())
+        assertTrue(firstBatchTail.stations.map { it.id }.intersect(later.stations.map { it.id }.toSet()).isEmpty())
+        assertEquals("200:0", later.nextCursor)
+        println("TOP-Radio pagination: ${first.stations.size} + ${next.stations.size}; server offset 100: ${later.stations.size}")
+    }
+
     @Test fun autoFallsBackInOrderAndKeepsWorkingSourceForSession() = runBlocking {
         val tried = mutableListOf<String>()
         val providers = listOf(provider("rb") { throw IOException() }, provider("rp") { throw IOException() }, provider("top") { listOf(station) })

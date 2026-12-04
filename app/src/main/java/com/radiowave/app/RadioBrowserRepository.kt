@@ -35,10 +35,15 @@ object RadioBrowserRepository {
         "https://nl1.api.radio-browser.info"
     )
 
-    suspend fun search(name: String, country: String, language: String, tag: String): List<Station> {
+    suspend fun search(name: String, country: String, language: String, tag: String, offset: Int = 0): List<Station> {
+        return searchPage(name, country, language, tag, offset).stations
+    }
+
+    internal suspend fun searchPage(name: String, country: String, language: String, tag: String, offset: Int = 0): CatalogPage {
         val params = linkedMapOf(
             "hidebroken" to "true",
             "limit" to "100",
+            "offset" to offset.toString(),
             "order" to "clickcount",
             "reverse" to "true"
         )
@@ -50,7 +55,8 @@ object RadioBrowserRepository {
         val query = params.entries.joinToString("&") { (key, value) ->
             "${enc(key)}=${enc(value)}"
         }
-        return parse(request("/json/stations/search?$query"))
+        val body = request("/json/stations/search?$query")
+        return CatalogPage(parse(body), if (JSONArray(body).length() >= 100) (offset + 100).toString() else null)
     }
 
     private suspend fun request(path: String): String = withContext(Dispatchers.IO) {
