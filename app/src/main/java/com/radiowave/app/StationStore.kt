@@ -61,7 +61,7 @@ class StationStore internal constructor(private val prefs: SharedPreferences) {
     }
 
     /**
-     * Cache a Radio Browser result locally so favorites remain playable by
+     * Cache a catalog result locally so favorites remain playable by
      * the background MediaSession when the catalog screen is no longer open.
      */
     fun saveRadioBrowserStation(station: Station) {

@@ -9,6 +9,8 @@ data class Station(
     val isCustom: Boolean = false,
     val logoUrl: String? = null
 ) {
+    fun detailsText(): String = listOf(country, genre).filter { it.isNotBlank() }.joinToString(" · ")
+
     fun resolvedLogoUrl(): String? {
         if (!logoUrl.isNullOrBlank()) return logoUrl
         return try {

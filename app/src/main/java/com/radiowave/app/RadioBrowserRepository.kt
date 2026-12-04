@@ -1,7 +1,6 @@
 package com.radiowave.app
 
 import org.json.JSONArray
-import okhttp3.Request
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -59,14 +58,9 @@ object RadioBrowserRepository {
         for (mirror in mirrors) {
             currentCoroutineContext().ensureActive()
             try {
-                val request = Request.Builder().url("$mirror$path").header("Accept", "application/json")
-                    .header("User-Agent", "AF-Radio").build()
-                RadioNetwork.client().newCall(request).execute().use { response ->
-                    check(response.isSuccessful) { "Radio Browser HTTP ${response.code}" }
-                    val body = requireNotNull(response.body).string()
-                    currentCoroutineContext().ensureActive()
-                    return@withContext body
-                }
+                val body = CatalogHttp.get("$mirror$path")
+                currentCoroutineContext().ensureActive()
+                return@withContext body
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 lastError = e

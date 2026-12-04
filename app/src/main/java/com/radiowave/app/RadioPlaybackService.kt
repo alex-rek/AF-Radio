@@ -299,12 +299,17 @@ class RadioPlaybackService : MediaSessionService() {
         const val ACTION_UPDATE_EQ = "com.radiowave.app.action.UPDATE_EQ"
         fun item(station: Station): MediaItem = MediaItem.Builder()
             .setUri(station.url)
+            .apply {
+                if (android.net.Uri.parse(station.url).path?.endsWith(".m3u8", ignoreCase = true) == true) {
+                    setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+                }
+            }
             .setMediaId(station.id)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     // Title/artist belong to the stream. Fixed values would override ICY/ID3.
                     .setStation(station.name)
-                    .setDescription("${station.country} · ${station.genre}")
+                    .setDescription(station.detailsText())
                     .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                     .build()
             )

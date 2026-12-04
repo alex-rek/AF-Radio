@@ -8,6 +8,18 @@ class StationStoreTest {
     private val prefs = MemoryPreferences()
     private val store = StationStore(prefs)
 
+    @Test fun alternativeCatalogFavoritesAndLastStationSurviveReload() {
+        for (id in listOf("rp:12", "top:test-fm")) {
+            val station = Station(id, "Alternative", "https://example.com/live.m3u8")
+            store.saveRadioBrowserStation(station)
+            store.toggleFavorite(id)
+            store.rememberLastStation(id)
+            val reloaded = StationStore(prefs)
+            assertEquals(station, reloaded.lastStation())
+            assertTrue(reloaded.orderedFavorites().any { it.id == id && it.url == station.url })
+        }
+    }
+
     @Test fun legacyFavoritesGetStableOrderAndMovesSurviveReload() {
         prefs.edit().putStringSet("favorites", setOf("r3", "r1", "r2")).apply()
         assertEquals(listOf("r1", "r2", "r3"), store.favoriteOrder())

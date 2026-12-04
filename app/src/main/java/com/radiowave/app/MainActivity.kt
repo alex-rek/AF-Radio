@@ -176,11 +176,17 @@ private fun RadioWaveApp(controller: MediaController?) {
     var showAdd by remember { mutableStateOf(false) }
     var stationToDelete by remember { mutableStateOf<Station?>(null) }
     val catalogTab = activeSection == "catalog"
+    var catalogChoice by remember { mutableStateOf(prefs.getString("catalog_source", "auto")
+        ?.takeIf { it in setOf("auto", "rb", "rp", "top") } ?: "auto") }
+    var catalogRetry by remember { mutableIntStateOf(0) }
+    val catalogSession = remember(catalogTab, catalogChoice, catalogRetry) { CatalogSession(catalogChoice) }
+    var catalogSource by remember(catalogSession) { mutableStateOf("") }
+    var catalogTrying by remember(catalogSession) { mutableStateOf("") }
     var catalogQuery by rememberSaveable { mutableStateOf("") }
     var countryFilter by rememberSaveable { mutableStateOf("") }
     var languageFilter by rememberSaveable { mutableStateOf("") }
     var genreFilter by rememberSaveable { mutableStateOf("") }
-    var catalogStations by remember { mutableStateOf<List<Station>>(emptyList()) }
+    var catalogStations by remember(catalogSession) { mutableStateOf<List<Station>>(emptyList()) }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf("") }
     var currentId by remember { mutableStateOf(controller?.currentMediaItem?.mediaId ?: "") }
@@ -219,26 +225,25 @@ private fun RadioWaveApp(controller: MediaController?) {
     }
 
     // Radio Browser calls are debounced and run off the main thread.
-    LaunchedEffect(catalogTab, catalogQuery, countryFilter, languageFilter, genreFilter) {
+    LaunchedEffect(catalogSession, catalogTab, catalogQuery, countryFilter, languageFilter, genreFilter) {
         if (catalogTab) {
             delay(450)
             catalogLoading = true
             catalogError = ""
+            catalogStations = emptyList()
             try {
-                catalogStations = withContext(Dispatchers.IO) {
-                    RadioBrowserRepository.search(
-                        name = catalogQuery,
-                        country = countryFilter,
-                        language = languageFilter,
-                        tag = genreFilter
-                    )
+                val result = catalogSession.search(CatalogQuery(catalogQuery, countryFilter, languageFilter, genreFilter)) {
+                    catalogTrying = it
                 }
+                catalogSource = result.source
+                catalogStations = result.stations
                 if (catalogStations.isEmpty()) catalogError = localText("Станции не найдены. Измените запрос или фильтры.", appLanguage)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 catalogStations = emptyList()
-                catalogError = localText("Не удалось загрузить Radio Browser. Проверьте интернет и попробуйте ещё раз.", appLanguage)
+                catalogSource = ""
+                catalogError = catalogLabel("error", appLanguage)
             } finally {
                 catalogLoading = false
             }
@@ -249,7 +254,7 @@ private fun RadioWaveApp(controller: MediaController?) {
     val trackText = streamMetadata?.let { radioTrackText(it.title, it.artist, it.station) }
     val filtered = remember(stations, favorites, activeSection, query) {
         stations.filter { station ->
-            (activeSection != "my_stations" || station.isCustom || station.id.startsWith("rb:")) &&
+            (activeSection != "my_stations" || station.isCustom || station.isCatalogStation()) &&
                 (!favoritesOnly || favorites.contains(station.id)) &&
                 (query.isBlank() || station.name.contains(query, true) ||
                     station.country.contains(query, true) || station.genre.contains(query, true))
@@ -348,6 +353,15 @@ private fun RadioWaveApp(controller: MediaController?) {
                     }
                     if (catalogTab) {
                         Spacer(Modifier.height(8.dp))
+                        SettingsDropdown(value = catalogChoice,
+                            options = listOf("auto", "rb", "rp", "top").map {
+                                it to if (it == "auto") catalogLabel("auto", appLanguage) else catalogSourceName(it)
+                            }, onSelect = { catalogChoice = it; prefs.edit().putString("catalog_source", it).apply() })
+                        Text(catalogLabel(if (catalogLoading) "trying" else "using", appLanguage) + ": " +
+                            catalogSourceName(if (catalogLoading) catalogTrying else catalogSource),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        if (catalogChoice in setOf("auto", "rb") &&
+                            (if (catalogLoading) catalogTrying else catalogSource) in setOf("", "rb")) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             CatalogFilterDropdown("countries", tr("country", appLanguage), countryFilter,
                                 appLanguage, Modifier.weight(1f)) { countryFilter = it }
@@ -355,6 +369,9 @@ private fun RadioWaveApp(controller: MediaController?) {
                                 appLanguage, Modifier.weight(1f)) { languageFilter = it }
                             CatalogFilterDropdown("tags", tr("genre", appLanguage), genreFilter,
                                 appLanguage, Modifier.weight(1f)) { genreFilter = it }
+                        }
+                        } else {
+                            Text(catalogLabel("filters", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         }
                         Text("${catalogStations.size} ${tr("stations_found", appLanguage)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     } else {
@@ -392,6 +409,9 @@ private fun RadioWaveApp(controller: MediaController?) {
                     }
                     if (catalogTab && catalogError.isNotBlank()) {
                         Text(catalogError, color = if ((catalogError.startsWith("Не удалось") || catalogError.startsWith("无法"))) Color(0xFFFF8A8A) else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+                        if (catalogStations.isEmpty() && !catalogLoading) {
+                            TextButton(onClick = { catalogRetry++ }) { Text(catalogLabel("retry", appLanguage)) }
+                        }
                     }
                     if (wideTabletLayout) {
                         Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -408,12 +428,12 @@ private fun RadioWaveApp(controller: MediaController?) {
                                         deleteLabel = tr("delete_station", appLanguage),
                                         modifier = reorderState.itemModifier(station.id), onClick = {
                                         if (controller != null) {
-                                            if (station.id.startsWith("rb:")) store.saveRadioBrowserStation(station)
+                                            if (station.isCatalogStation()) store.saveRadioBrowserStation(station)
                                             stations = store.stations(); currentId = station.id
                                             controller.setMediaItem(RadioPlaybackService.item(station)); controller.prepare(); controller.play(); errorMessage = ""
                                         } else errorMessage = localText("Плеер запускается. Попробуйте ещё раз через секунду.", appLanguage)
                                     }, onFavorite = {
-                                        if (station.id.startsWith("rb:")) { store.saveRadioBrowserStation(station); stations = store.stations() }
+                                        if (station.isCatalogStation()) { store.saveRadioBrowserStation(station); stations = store.stations() }
                                         favorites = store.toggleFavorite(station.id)
                                     })
                                 }
@@ -436,7 +456,7 @@ private fun RadioWaveApp(controller: MediaController?) {
                                             maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     }
                                     Spacer(Modifier.height(if (compactPlayer) 4.dp else 8.dp))
-                                    Text("${selectedStation.country} · ${selectedStation.genre}", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    Text(selectedStation.detailsText(), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     Spacer(Modifier.height(if (compactPlayer) 6.dp else 24.dp))
                                     Text(if (isBuffering) localText("Подключение…", appLanguage) else if (isPlaying && currentId == selectedStation.id) localText("СЕЙЧАС ИГРАЕТ", appLanguage) else if (currentId == selectedStation.id) localText("ВЫБРАННАЯ СТАНЦИЯ", appLanguage) else localText("Выберите станцию в списке", appLanguage), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     Spacer(Modifier.height(if (compactPlayer) 6.dp else 14.dp))
@@ -444,7 +464,7 @@ private fun RadioWaveApp(controller: MediaController?) {
                                         IconButton(onClick = { if (controller != null) { if (controller.isPlaying) controller.pause() else controller.play() } }, modifier = Modifier.size(if (compactPlayer) 48.dp else 58.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)) {
                                             Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (isPlaying) localText("Пауза", appLanguage) else localText("Воспроизвести", appLanguage), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(34.dp))
                                         }
-                                        IconButton(onClick = { if (selectedStation.id.startsWith("rb:")) { store.saveRadioBrowserStation(selectedStation); stations = store.stations() }; favorites = store.toggleFavorite(selectedStation.id) }) {
+                                        IconButton(onClick = { if (selectedStation.isCatalogStation()) { store.saveRadioBrowserStation(selectedStation); stations = store.stations() }; favorites = store.toggleFavorite(selectedStation.id) }) {
                                             Icon(if (favorites.contains(selectedStation.id)) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = localText("Избранное", appLanguage), tint = if (favorites.contains(selectedStation.id)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
                                         }
                                         IconButton(onClick = { controller?.stop() }) { Icon(Icons.Default.Stop, contentDescription = localText("Остановить", appLanguage), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp)) }
@@ -462,12 +482,12 @@ private fun RadioWaveApp(controller: MediaController?) {
                                     deleteLabel = tr("delete_station", appLanguage),
                                     modifier = reorderState.itemModifier(station.id), onClick = {
                                     if (controller != null) {
-                                        if (station.id.startsWith("rb:")) store.saveRadioBrowserStation(station)
+                                        if (station.isCatalogStation()) store.saveRadioBrowserStation(station)
                                         stations = store.stations(); currentId = station.id
                                         controller.setMediaItem(RadioPlaybackService.item(station)); controller.prepare(); controller.play(); errorMessage = ""
                                     } else errorMessage = localText("Плеер запускается. Попробуйте ещё раз через секунду.", appLanguage)
                                 }, onFavorite = {
-                                    if (station.id.startsWith("rb:")) { store.saveRadioBrowserStation(station); stations = store.stations() }
+                                    if (station.isCatalogStation()) { store.saveRadioBrowserStation(station); stations = store.stations() }
                                     favorites = store.toggleFavorite(station.id)
                                 })
                             }
@@ -511,7 +531,7 @@ private fun RadioWaveApp(controller: MediaController?) {
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = if (catalogTab) catalogQuery else query, onValueChange = { if (catalogTab) catalogQuery = it else query = it }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("station_search", appLanguage)) }, singleLine = true)
-                        Text(if (catalogTab) tr("catalog_search_hint", appLanguage) else tr("my_station_search_hint", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text(if (catalogTab) catalogLabel("search_hint", appLanguage) else tr("my_station_search_hint", appLanguage), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSearch = false }) { Text(tr("done", appLanguage)) } },
@@ -620,7 +640,7 @@ private fun StationRow(station: Station, isCurrent: Boolean, isFavorite: Boolean
         Column(Modifier.weight(1f)) {
             Text(station.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
             Spacer(Modifier.height(4.dp))
-            Text("${station.country}  ·  ${station.genre}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+            Text(station.detailsText(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
         }
         if (onDelete != null) {
             IconButton(onClick = onDelete) {
@@ -699,7 +719,7 @@ private val chineseStrings = mapOf(
     "refine_filter" to "请细化搜索以查看更多选项", "reorder_hint" to "长按并拖动以调整顺序",
     "start_section" to "启动时打开", "continue_after_bt" to "蓝牙（BT）断开后继续播放",
     "bt_speaker_hint" to "音频将通过扬声器或其他可用的音频输出继续播放。",
-    "slogan" to "只有广播，简单纯粹", "search" to "搜索", "settings" to "设置",
+    "slogan" to "只是广播", "search" to "搜索", "settings" to "设置",
     "add_station" to "添加电台", "my_stations" to "我的电台", "catalog_short" to "电台目录",
     "catalog" to "Radio Browser 电台目录", "country" to "国家", "language" to "语言",
     "genre" to "类型", "stations_found" to "个电台", "all_stations" to "全部电台",
@@ -737,7 +757,7 @@ private val translatedStrings = mapOf(
         "start_section" to listOf("Раздел при запуске", "Розділ під час запуску", "Startup section", "Startbereich", "Sección al iniciar", "Seção ao iniciar"),
         "continue_after_bt" to listOf("Продолжать воспроизведение после отключения Bluetooth (BT)", "Продовжувати відтворення після відключення Bluetooth (BT)", "Continue playback after Bluetooth (BT) disconnects", "Nach dem Trennen von Bluetooth (BT) weiterspielen", "Continuar la reproducción al desconectar Bluetooth (BT)", "Continuar a reprodução após desconectar o Bluetooth (BT)"),
         "bt_speaker_hint" to listOf("Звук продолжится через динамик или другой доступный аудиовыход.", "Звук продовжиться через динамік або інший доступний аудіовихід.", "Audio continues through the speaker or another available output.", "Der Ton wird über den Lautsprecher oder einen anderen verfügbaren Ausgang wiedergegeben.", "El audio continuará por el altavoz u otra salida disponible.", "O áudio continuará pelo alto-falante ou outra saída disponível."),
-        "slogan" to listOf("просто радио и ничего лишнего", "просто радіо і нічого зайвого", "just radio and nothing more", "einfach Radio und sonst nichts", "solo radio y nada más", "só rádio e nada mais"),
+        "slogan" to listOf("просто радио", "просто радіо", "just radio", "einfach Radio", "solo radio", "só rádio"),
         "search" to listOf("Поиск", "Пошук", "Search", "Suche", "Buscar", "Pesquisar"),
         "settings" to listOf("Настройки", "Налаштування", "Settings", "Einstellungen", "Configuración", "Configurações"),
         "add_station" to listOf("Добавить станцию", "Додати станцію", "Add station", "Sender hinzufügen", "Añadir emisora", "Adicionar estação"),
